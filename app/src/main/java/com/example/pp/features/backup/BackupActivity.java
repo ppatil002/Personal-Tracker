@@ -31,8 +31,6 @@ import com.google.android.gms.common.api.ApiException;
 import com.google.android.gms.tasks.Task;
 
 import java.text.SimpleDateFormat;
-import java.time.LocalDate;
-import java.time.temporal.WeekFields;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
@@ -97,9 +95,7 @@ public class BackupActivity extends AppCompatActivity {
         
         findViewById(R.id.btnRunRestore).setOnClickListener(v -> {
             if (GoogleDriveClient.getInstance(this).isAuthorized()) {
-                LocalDate now = LocalDate.now();
-                int slot = now.get(WeekFields.of(Locale.getDefault()).weekOfYear()) % 4;
-                UUID workId = viewModel.runRestore("backup_slot_" + slot + ".enc");
+                UUID workId = viewModel.runRestore("LATEST");
                 observeRestoreWork(workId);
             } else {
                 Toast.makeText(this, "Please sign in to Google Drive first", Toast.LENGTH_SHORT).show();

@@ -21,19 +21,27 @@ public class CloudDownloadWorker extends BaseFeatureWorker {
     @NonNull
     @Override
     public Result doWork() {
-        String remoteName = getInputData().getString("REMOTE_FILE_NAME");
-        if (remoteName == null) {
-            updateLog("FAILED", "DOWNLOAD_ERROR", "Remote file name missing.");
-            return Result.failure();
-        }
-
-        updateLog("RUNNING", "DOWNLOADING", "Pulling encrypted payload from Google Drive.");
+        String inputFileName = getInputData().getString("REMOTE_FILE_NAME");
 
         try {
             GoogleDriveClient driveClient = GoogleDriveClient.getInstance(getApplicationContext());
             if (!driveClient.authorizeSync(getApplicationContext())) {
                 updateLog("FAILED", "DOWNLOAD_ERROR", "Google Drive not authorized.");
                 return Result.failure();
+            }
+
+            String remoteName;
+            if (inputFileName == null || inputFileName.trim().isEmpty() || "LATEST".equalsIgnoreCase(inputFileName)) {
+                com.google.api.services.drive.model.File latestFile = driveClient.getLatestModifiedFile();
+                if (latestFile == null) {
+                    updateLog("FAILED", "DOWNLOAD_ERROR", "No backup files found on Google Drive.");
+                    return Result.failure();
+                }
+                remoteName = latestFile.getName();
+                updateLog("RUNNING", "DOWNLOADING", "Found latest backup on Drive: " + remoteName);
+            } else {
+                remoteName = inputFileName;
+                updateLog("RUNNING", "DOWNLOADING", "Pulling encrypted payload from Google Drive: " + remoteName);
             }
 
             File backupDir = new File(getApplicationContext().getExternalFilesDir(null), BuildConfig.BACKUP_PATH);

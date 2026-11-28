@@ -167,6 +167,27 @@ public class GoogleDriveClient {
         outputStream.close();
     }
 
+    public File getLatestModifiedFile() throws IOException {
+        if (driveService == null) throw new IOException("Drive service not initialized");
+
+        String folderId = getOrCreateFolder(BuildConfig.BACKUP_PATH);
+        String query = "'" + folderId + "' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false";
+
+        FileList result = driveService.files().list()
+                .setQ(query)
+                .setSpaces("drive")
+                .setOrderBy("modifiedTime desc")
+                .setFields("files(id, name, modifiedTime)")
+                .setPageSize(1)
+                .execute();
+
+        List<File> files = result.getFiles();
+        if (files != null && !files.isEmpty()) {
+            return files.get(0);
+        }
+        return null;
+    }
+
     private String getOrCreateFolder(String path) throws IOException {
         if (path == null || path.isEmpty()) return "root";
         
