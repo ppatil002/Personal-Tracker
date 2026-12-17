@@ -31,7 +31,7 @@ public class PermissionActivity extends AppCompatActivity {
 
     private static final int REQUEST_CODE_NOTIFICATION = 101;
     private static final int REQUEST_CODE_GOOGLE_SIGN_IN = 102;
-    private Button btnNotification, btnAlarm, btnBattery, btnGoogleDrive, btnUsageStats, btnAccessibility, btnContinue;
+    private Button btnNotification, btnAlarm, btnBattery, btnGoogleDrive, btnUsageStats, btnNotificationListener, btnContinue;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -43,7 +43,7 @@ public class PermissionActivity extends AppCompatActivity {
         btnBattery = findViewById(R.id.btnBatteryOptimization);
         btnGoogleDrive = findViewById(R.id.btnGoogleDrive);
         btnUsageStats = findViewById(R.id.btnUsageStats);
-        btnAccessibility = findViewById(R.id.btnAccessibility);
+        btnNotificationListener = findViewById(R.id.btnNotificationListener);
         btnContinue = findViewById(R.id.btnContinue);
 
         btnNotification.setOnClickListener(v -> requestNotificationPermission());
@@ -51,7 +51,7 @@ public class PermissionActivity extends AppCompatActivity {
         btnBattery.setOnClickListener(v -> requestIgnoreBatteryOptimization());
         btnGoogleDrive.setOnClickListener(v -> requestGoogleDriveAccess());
         btnUsageStats.setOnClickListener(v -> requestUsageStatsPermission());
-        btnAccessibility.setOnClickListener(v -> requestAccessibilityPermission());
+        btnNotificationListener.setOnClickListener(v -> requestNotificationListenerPermission());
         
         btnContinue.setOnClickListener(v -> {
             if (checkAllCriticalPermissions()) {
@@ -97,10 +97,10 @@ public class PermissionActivity extends AppCompatActivity {
         btnUsageStats.setEnabled(!usageStatsGranted);
         btnUsageStats.setAlpha(usageStatsGranted ? 0.6f : 1.0f);
 
-        boolean accessibilityGranted = isAccessibilityServiceEnabled();
-        btnAccessibility.setText(accessibilityGranted ? "Accessibility Service: ENABLED" : "Enable Accessibility Service");
-        btnAccessibility.setEnabled(!accessibilityGranted);
-        btnAccessibility.setAlpha(accessibilityGranted ? 0.6f : 1.0f);
+        boolean notificationListenerGranted = isNotificationListenerEnabled();
+        btnNotificationListener.setText(notificationListenerGranted ? "Notification Listener: ENABLED" : "Grant Notification Listener Access");
+        btnNotificationListener.setEnabled(!notificationListenerGranted);
+        btnNotificationListener.setAlpha(notificationListenerGranted ? 0.6f : 1.0f);
     }
 
     private boolean checkAllCriticalPermissions() {
@@ -109,12 +109,12 @@ public class PermissionActivity extends AppCompatActivity {
         boolean alarms = am != null && am.canScheduleExactAlarms();
         boolean googleDrive = GoogleDriveClient.getInstance(this).isAuthorized();
         boolean usageStats = hasUsageStatsPermission();
-        boolean accessibility = isAccessibilityServiceEnabled();
+        boolean notificationListener = isNotificationListenerEnabled();
 
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
         boolean batteryIgnored = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
 
-        return notifications && alarms && googleDrive && usageStats && accessibility && batteryIgnored;
+        return notifications && alarms && googleDrive && usageStats && notificationListener && batteryIgnored;
     }
 
     private boolean hasUsageStatsPermission() {
@@ -124,19 +124,15 @@ public class PermissionActivity extends AppCompatActivity {
         return mode == AppOpsManager.MODE_ALLOWED;
     }
 
-    private boolean isAccessibilityServiceEnabled() {
-        String service = getPackageName() + "/" + com.example.pp.features.screentime.service.ScreenTrackingService.class.getName();
-        int accessibilityEnabled = 0;
-        try {
-            accessibilityEnabled = Settings.Secure.getInt(getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED);
-        } catch (Settings.SettingNotFoundException ignored) {}
-
-        if (accessibilityEnabled == 1) {
-            String settingValue = Settings.Secure.getString(getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-            if (settingValue != null) {
-                String[] services = settingValue.split(":");
-                for (String s : services) {
-                    if (s.equalsIgnoreCase(service)) return true;
+    private boolean isNotificationListenerEnabled() {
+        String pkgName = getPackageName();
+        String flat = Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
+        if (flat != null) {
+            String[] names = flat.split(":");
+            for (String name : names) {
+                android.content.ComponentName cn = android.content.ComponentName.unflattenFromString(name);
+                if (cn != null && android.text.TextUtils.equals(pkgName, cn.getPackageName())) {
+                    return true;
                 }
             }
         }
@@ -147,8 +143,8 @@ public class PermissionActivity extends AppCompatActivity {
         startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
     }
 
-    private void requestAccessibilityPermission() {
-        startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+    private void requestNotificationListenerPermission() {
+        startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
     }
 
     private void requestNotificationPermission() {

@@ -20,7 +20,7 @@ public class ScreenTimeNotificationHelper {
     
     private static final int BREAK_NOTIFY_ID = AppConstants.NOTIFY_ID_SCREEN_BREAK;
 
-    public static void showBreakNotification(Context context, long elapsedMillis) {
+    public static void showBreakNotification(Context context, long continuousMillis, long todayTotalMillis) {
         NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (manager == null) return;
 
@@ -34,11 +34,15 @@ public class ScreenTimeNotificationHelper {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
-        String timeStr = DateUtils.convertTimestampIntoHoursAndMinutes(elapsedMillis);
+        String continuousTimeStr = DateUtils.convertTimestampIntoHoursAndMinutes(continuousMillis);
+        String todayTotalTimeStr = DateUtils.convertTimestampIntoHoursAndMinutes(todayTotalMillis);
+
         Notification notification = new NotificationCompat.Builder(context, CHANNEL_ID_ALERTS)
                 .setSmallIcon(R.drawable.ic_smartphone)
                 .setContentTitle("Take a break!")
-                .setContentText("You've been on your phone for " + timeStr + " continuously.")
+                .setContentText("Active: " + continuousTimeStr + " | Today Total: " + todayTotalTimeStr)
+                .setStyle(new NotificationCompat.BigTextStyle()
+                        .bigText("You've been on your phone for " + continuousTimeStr + " continuously.\nTotal screen time today: " + todayTotalTimeStr))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setAutoCancel(true)
                 .setContentIntent(contentIntent)

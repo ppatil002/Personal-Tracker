@@ -87,9 +87,9 @@ public class SplashActivity extends AppCompatActivity {
         boolean batteryIgnored = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
 
         boolean usageStats = hasUsageStatsPermission();
-        boolean accessibility = isAccessibilityServiceEnabled();
+        boolean notificationListener = isNotificationListenerEnabled();
 
-        return notifications && alarms && googleDrive && batteryIgnored && usageStats && accessibility;
+        return notifications && alarms && googleDrive && batteryIgnored && usageStats && notificationListener;
     }
 
     private boolean hasUsageStatsPermission() {
@@ -99,19 +99,15 @@ public class SplashActivity extends AppCompatActivity {
         return mode == AppOpsManager.MODE_ALLOWED;
     }
 
-    private boolean isAccessibilityServiceEnabled() {
-        String service = getPackageName() + "/" + com.example.pp.features.screentime.service.ScreenTrackingService.class.getName();
-        int accessibilityEnabled = 0;
-        try {
-            accessibilityEnabled = Settings.Secure.getInt(getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED);
-        } catch (Settings.SettingNotFoundException ignored) {}
-
-        if (accessibilityEnabled == 1) {
-            String settingValue = Settings.Secure.getString(getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-            if (settingValue != null) {
-                String[] services = settingValue.split(":");
-                for (String s : services) {
-                    if (s.equalsIgnoreCase(service)) return true;
+    private boolean isNotificationListenerEnabled() {
+        String pkgName = getPackageName();
+        String flat = Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
+        if (flat != null) {
+            String[] names = flat.split(":");
+            for (String name : names) {
+                android.content.ComponentName cn = android.content.ComponentName.unflattenFromString(name);
+                if (cn != null && android.text.TextUtils.equals(pkgName, cn.getPackageName())) {
+                    return true;
                 }
             }
         }
