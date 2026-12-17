@@ -111,6 +111,7 @@ public class ScreenTimeRepository {
                     break;
 
                 case UsageEvents.Event.ACTIVITY_PAUSED:
+                case UsageEvents.Event.ACTIVITY_STOPPED:
                     if (currentPkg != null && currentPkg.equals(pkg)) {
                         if (!isExcluded(currentPkg)) {
                             addUsageToBuckets(bucketedUsage, currentPkg, currentStartTime, timestamp);
@@ -122,7 +123,8 @@ public class ScreenTimeRepository {
 
                 case UsageEvents.Event.KEYGUARD_SHOWN:
                 case UsageEvents.Event.SCREEN_NON_INTERACTIVE:
-                    // Stop tracking any active app when screen turns off or locks
+                case UsageEvents.Event.DEVICE_SHUTDOWN:
+                    // Stop tracking any active app when screen turns off, locks, or device shuts down
                     if (currentPkg != null) {
                         if (!isExcluded(currentPkg)) {
                             addUsageToBuckets(bucketedUsage, currentPkg, currentStartTime, timestamp);
@@ -130,7 +132,7 @@ public class ScreenTimeRepository {
                         currentPkg = null;
                         currentStartTime = 0L;
                     }
-                    lastOpenPkg = null; // Reset on lock so next app launch counts as an open
+                    lastOpenPkg = null; // Reset on lock/shutdown so next app launch counts as an open
                     break;
 
                 case 12: // UsageEvents.Event.NOTIFICATION_INTERRUPTION
@@ -212,6 +214,14 @@ public class ScreenTimeRepository {
 
     public void syncScreenTime(long startTime, long endTime) {
         executors.diskIO().execute(() -> syncScreenTimeSync(startTime, endTime));
+    }
+
+    public void incrementNotificationCount(String packageName, long hourStart) {
+        executors.diskIO().execute(() -> screenTimeDao.incrementNotificationCount(packageName, hourStart));
+    }
+
+    public Long getTodayTotalScreenTimeSync(long startOfDay) {
+        return screenTimeDao.getTotalDurationSinceSync(startOfDay);
     }
 
     public LiveData<List<ScreenTimeDao.AppUsageSummary>> getTodayAppUsage(long startOfDay) {

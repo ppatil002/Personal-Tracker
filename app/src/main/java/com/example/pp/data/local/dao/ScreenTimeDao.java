@@ -53,6 +53,15 @@ public interface ScreenTimeDao {
             "notificationsReceived = MAX(notificationsReceived, EXCLUDED.notificationsReceived)")
     void upsertSafe(String pkg, long hourStart, long duration, int opens, int notifs);
 
+    @Query("INSERT INTO screen_time (packageName, hourStartTimestamp, durationMillis, timesOpened, notificationsReceived) " +
+            "VALUES (:pkg, :hourStart, 0, 0, 1) " +
+            "ON CONFLICT(packageName, hourStartTimestamp) DO UPDATE SET " +
+            "notificationsReceived = notificationsReceived + 1")
+    void incrementNotificationCount(String pkg, long hourStart);
+
+    @Query("SELECT SUM(durationMillis) FROM screen_time WHERE hourStartTimestamp >= :startOfDay")
+    Long getTotalDurationSinceSync(long startOfDay);
+
 
     @Query("SELECT * FROM screen_time WHERE hourStartTimestamp >= :start AND hourStartTimestamp < :end")
     List<ScreenTime> getEntriesInRangeSync(long start, long end);

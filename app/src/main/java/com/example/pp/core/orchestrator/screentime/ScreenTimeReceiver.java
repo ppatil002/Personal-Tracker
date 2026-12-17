@@ -2,8 +2,6 @@ package com.example.pp.core.orchestrator.screentime;
 
 import static com.example.pp.core.constants.AppConstants.SCREEN_WORKER;
 
-import android.app.AlarmManager;
-import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -14,6 +12,7 @@ import com.example.pp.core.constants.AppConstants;
 import com.example.pp.core.preferences.PreferenceManager;
 import com.example.pp.core.task.AppExecutors;
 import com.example.pp.data.local.entity.BackgroundJobLog;
+import com.example.pp.data.repository.ScreenTimeRepository;
 import com.example.pp.utils.DateUtils;
 
 public class ScreenTimeReceiver extends BroadcastReceiver {
@@ -31,44 +30,42 @@ public class ScreenTimeReceiver extends BroadcastReceiver {
         }
 
         long elapsedMillis = now - sessionStartTime;
-        Log.i(TAG, "Break Alarm Fired! Session active for: " + elapsedMillis + "ms");
-        // Show Notification with elapsed time
-        ScreenTimeNotificationHelper.showBreakNotification(context, elapsedMillis);
+        int milestone = (int) (elapsedMillis / AppConstants.SCREEN_BREAK_INTERVAL_MS);
+        int lastMilestone = prefManager.getInt(AppConstants.KEY_SCREEN_LAST_MILESTONE, 0);
 
-        // Log to Background Job Logs
-        BackgroundJobLog screenLog = new BackgroundJobLog(
-                TAG + "_" + DateUtils.convertTimestampintoHH_MM_SS_String(System.currentTimeMillis()),
-                SCREEN_WORKER,
-                "BREAK FIRED",
-                "Running since @ " + DateUtils.convertTimestampIntoHoursAndMinutes(elapsedMillis),
-                "Continuous usage alert triggered. Elapsed: " + (elapsedMillis / 60000) + "m",
-                System.currentTimeMillis()
-        );
-        AppExecutors.getInstance().diskIO().execute(() -> {
-            ((PPApplication) context.getApplicationContext())
-                    .getBackgroundJobLogRepository()
-                    .mergeDuplicateDailyWorkerLog(screenLog);
-        });
+        if (milestone >= 1 && milestone > lastMilestone) {
+            // ATOMIC UPDATE: update lastMilestone BEFORE posting notification to prevent double triggers
+            prefManager.putInt(AppConstants.KEY_SCREEN_LAST_MILESTONE, milestone);
 
-        // Reschedule for next 20 minutes since session is still active
-        scheduleNextAlarm(context);
-    }
+            Log.i(TAG, "Break Alarm Fired! Session active for milestone: " + milestone + " (" + elapsedMillis + "ms)");
 
-    private void scheduleNextAlarm(Context context) {
-        AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
-        Intent intent = new Intent(context, ScreenTimeReceiver.class);
-        PendingIntent pendingIntent = PendingIntent.getBroadcast(
-                context, 
-                0, 
-                intent, 
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-        );
+            AppExecutors.getInstance().diskIO().execute(() -> {
+                PPApplication app = (PPApplication) context.getApplicationContext();
+                ScreenTimeRepository repo = app.getScreenTimeRepository();
+                
+                long startOfDay = DateUtils.getStartOfDay(now);
+                repo.syncScreenTimeSync(startOfDay, now);
+                Long todayTotal = repo.getTodayTotalScreenTimeSync(startOfDay);
+                long todayTotalMillis = (todayTotal != null) ? todayTotal : 0L;
 
-        long triggerAtMillis = System.currentTimeMillis() + AppConstants.SCREEN_BREAK_INTERVAL_MS;
-        if (alarmManager != null) {
-            AlarmManager.AlarmClockInfo info = new AlarmManager.AlarmClockInfo(triggerAtMillis, pendingIntent);
-            alarmManager.setAlarmClock(info, pendingIntent);
-//            Log.d(TAG, "Next break alarm scheduled for +20m.");
+                // Show Notification with elapsed time & today's total
+                ScreenTimeNotificationHelper.showBreakNotification(context, elapsedMillis, todayTotalMillis);
+
+                // Log to Background Job Logs
+                BackgroundJobLog screenLog = new BackgroundJobLog(
+                        TAG + "_" + DateUtils.convertTimestampintoHH_MM_SS_String(System.currentTimeMillis()),
+                        SCREEN_WORKER,
+                        "BREAK FIRED",
+                        "Running since @ " + DateUtils.convertTimestampIntoHoursAndMinutes(elapsedMillis),
+                        "Continuous alert (" + (milestone * 20) + "m active). Today's total: " + DateUtils.convertTimestampIntoHoursAndMinutes(todayTotalMillis),
+                        System.currentTimeMillis()
+                );
+                app.getBackgroundJobLogRepository().mergeDuplicateDailyWorkerLog(screenLog);
+            });
+
+            // Schedule alarm for next 20-minute boundary while session is still active
+            long nextTriggerTime = sessionStartTime + ((long) (milestone + 1) * AppConstants.SCREEN_BREAK_INTERVAL_MS);
+            ScreenTimeScheduler.scheduleBreakAlarm(context, nextTriggerTime);
         }
     }
 }

@@ -29,6 +29,14 @@ public class PreferenceManager {
         return prefs.getLong(key, defaultValue);
     }
 
+    public void putInt(String key, int value) {
+        prefs.edit().putInt(key, value).apply();
+    }
+
+    public int getInt(String key, int defaultValue) {
+        return prefs.getInt(key, defaultValue);
+    }
+
     public void putString(String key, String value) {
         prefs.edit().putString(key, value).apply();
     }

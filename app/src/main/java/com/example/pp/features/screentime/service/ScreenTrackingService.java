@@ -1,210 +1,146 @@
 package com.example.pp.features.screentime.service;
 
-import static com.example.pp.core.constants.AppConstants.SCREEN_WORKER;
-
-import android.accessibilityservice.AccessibilityService;
-import android.app.AlarmManager;
 import android.app.KeyguardManager;
-import android.app.PendingIntent;
+import android.app.Notification;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.service.notification.NotificationListenerService;
+import android.service.notification.StatusBarNotification;
 import android.util.Log;
-import android.view.accessibility.AccessibilityEvent;
 
 import com.example.pp.PPApplication;
-import com.example.pp.core.constants.AppConstants;
-import com.example.pp.core.orchestrator.screentime.ScreenTimeNotificationHelper;
-import com.example.pp.core.orchestrator.screentime.ScreenTimeReceiver;
 import com.example.pp.core.orchestrator.screentime.ScreenTimeScheduler;
-import com.example.pp.core.preferences.PreferenceManager;
-import com.example.pp.core.task.AppExecutors;
-import com.example.pp.data.local.entity.BackgroundJobLog;
 import com.example.pp.utils.DateUtils;
 import com.example.pp.utils.ScreenUtils;
 
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 
-public class ScreenTrackingService extends AccessibilityService {
+public class ScreenTrackingService extends NotificationListenerService {
     private static final String TAG = "ScreenTrackingService";
+    private static final int MAX_CACHE_SIZE = 200;
 
-    private AlarmManager alarmManager;
-    private PreferenceManager prefManager;
     private final Set<String> excludedPackages = new HashSet<>();
-    private Boolean lastEnabledState = null;
+    private final Map<String, Boolean> recentNotifications = Collections.synchronizedMap(
+            new LinkedHashMap<>(MAX_CACHE_SIZE, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+                    return size() > MAX_CACHE_SIZE;
+                }
+            }
+    );
+
+    private BroadcastReceiver screenStateReceiver;
 
     @Override
     public void onCreate() {
         super.onCreate();
-        alarmManager = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
-        prefManager = PreferenceManager.getInstance(this);
         refreshExcludedPackages();
     }
 
     private void refreshExcludedPackages() {
         excludedPackages.clear();
         excludedPackages.addAll(ScreenUtils.getLauncherPackages(this));
+//        excludedPackages.add(getPackageName()); // Ignore self notifications
     }
 
     @Override
-    protected void onServiceConnected() {
-        super.onServiceConnected();
-        Log.i(TAG, "Accessibility Service Connected. Starting Foreground.");
-
-        boolean isEnabled = prefManager.getBoolean(AppConstants.KEY_SCREEN_TIME_ENABLED, true);
-        updateForegroundState(isEnabled);
-        
-        if (isEnabled) {
-            // Ensure the sync worker is scheduled whenever the service starts/reconnects
-            ScreenTimeScheduler.schedule(this, null);
-        }
+    public void onListenerConnected() {
+        super.onListenerConnected();
+        Log.i(TAG, "NotificationListenerService Connected.");
+        refreshExcludedPackages();
+        registerScreenReceiver();
     }
 
     @Override
-    public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && "UPDATE_STATE".equals(intent.getAction())) {
-            boolean isEnabled = prefManager.getBoolean(AppConstants.KEY_SCREEN_TIME_ENABLED, true);
-            updateForegroundState(isEnabled);
-        }
-        return START_STICKY;
-    }
-
-    private void updateForegroundState(boolean isEnabled) {
-        if (lastEnabledState == null || lastEnabledState != isEnabled) {
-            lastEnabledState = isEnabled;
-            if (isEnabled) {
-                startForeground(AppConstants.NOTIFY_ID_SCREEN_TIME,
-                        ScreenTimeNotificationHelper.getServiceNotification(this));
-            } else {
-                startForeground(AppConstants.NOTIFY_ID_SCREEN_TIME,
-                        ScreenTimeNotificationHelper.getPausedServiceNotification(this));
-                cancelBreakAlarm();
-                prefManager.putLong(AppConstants.KEY_SCREEN_SESSION_START, 0);
-            }
-        }
+    public void onListenerDisconnected() {
+        super.onListenerDisconnected();
+        Log.i(TAG, "NotificationListenerService Disconnected.");
+        unregisterScreenReceiver();
     }
 
     @Override
-    public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (event == null) return;
+    public void onNotificationPosted(StatusBarNotification sbn) {
+        if (sbn == null) return;
 
-        boolean isEnabled = prefManager.getBoolean(AppConstants.KEY_SCREEN_TIME_ENABLED, true);
-        if (!isEnabled) {
-            cancelBreakAlarm();
-            prefManager.putLong(AppConstants.KEY_SCREEN_SESSION_START, 0);
-            return;
+        String pkg = sbn.getPackageName();
+        if (pkg == null || isExcludedPackage(pkg)) return;
+
+        Notification notification = sbn.getNotification();
+        if (notification != null && (notification.flags & Notification.FLAG_GROUP_SUMMARY) != 0) {
+            return; // Ignore group summaries
         }
-        
-        if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            CharSequence pkg = event.getPackageName();
-            if (pkg == null) return;
-            
-            String newPackage = pkg.toString();
-            handleAppSwitch(newPackage);
+
+        String dedupeKey = sbn.getKey() + "_" + sbn.getPostTime();
+        if (recentNotifications.containsKey(dedupeKey)) {
+            return; // Already processed
         }
-    }
+        recentNotifications.put(dedupeKey, true);
 
-    private void handleAppSwitch(String newPackage) {
-        long now = System.currentTimeMillis();
-        long sessionStartTime = prefManager.getLong(AppConstants.KEY_SCREEN_SESSION_START, 0);
-        
-//        Log.d(TAG, "App Switch -> Package: [" + newPackage + "] | Active Session Start: " + formatTime(sessionStartTime));
-
-        if (isLockScreen(newPackage)) {
-            KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
-            boolean isLocked = km != null && km.isKeyguardLocked();
-            
-            if (isLocked) {
-//                Log.i(TAG, "REAL Lock Screen detected [" + newPackage + "]. Resetting wellness timer.");
-                cancelBreakAlarm();
-                addJobLog("LOCKED", "Screen Monitoring", "User locked device. Timer stopped.");
-                prefManager.putLong(AppConstants.KEY_SCREEN_SESSION_START, 0);
-                // Capture usage immediately on lock
-                ScreenTimeScheduler.runNow(this, "LOCK_TRIGGER");
-            }
-        } else {
-            if (sessionStartTime == 0) {
-                // No session running. Should we start one?
-                if (!isExcludedPackage(newPackage)) {
-                    prefManager.putLong(AppConstants.KEY_SCREEN_SESSION_START, now);
-                    scheduleBreakAlarm(AppConstants.SCREEN_BREAK_INTERVAL_MS);
-                    addJobLog("STARTED", "Screen Monitoring", "App: " + newPackage + " | Alarm set for 20 mins.");
-                }
-            }
+        long hourStart = DateUtils.getStartOfHour(sbn.getPostTime());
+        try {
+            PPApplication app = (PPApplication) getApplicationContext();
+            app.getScreenTimeRepository().incrementNotificationCount(pkg, hourStart);
+        } catch (Exception e) {
+            Log.e(TAG, "Error incrementing notification count for " + pkg, e);
         }
-    }
-
-    private boolean isLockScreen(String packageName) {
-        return packageName.equals("com.android.systemui") || 
-               packageName.contains("keyguard") || 
-               packageName.contains("lockscreen");
     }
 
     private boolean isExcludedPackage(String packageName) {
-        return excludedPackages.contains(packageName) || 
+        return excludedPackages.contains(packageName) ||
                packageName.toLowerCase().contains("launcher") || // Remove any system app monitoring
                 packageName.toLowerCase().contains("dailer"); // Remove the phone call from screen time monitoring
     }
 
-    private void scheduleBreakAlarm(long delayMs) {
-        Intent intent = new Intent(this, ScreenTimeReceiver.class);
-        PendingIntent pendingIntent = PendingIntent.getBroadcast(
-                this, 
-                0, 
-                intent, 
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-        );
+    private void registerScreenReceiver() {
+        if (screenStateReceiver != null) return;
 
-        long triggerAtMillis = System.currentTimeMillis() + delayMs;
-        if (alarmManager != null) {
-            AlarmManager.AlarmClockInfo info = new AlarmManager.AlarmClockInfo(triggerAtMillis, pendingIntent);
-            alarmManager.setAlarmClock(info, pendingIntent);
-        }
+        screenStateReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent == null || intent.getAction() == null) return;
+
+                String action = intent.getAction();
+                Log.d(TAG, "ScreenStateReceiver action: " + action);
+
+                if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                    ScreenTimeScheduler.onScreenPaused(context);
+                } else if (Intent.ACTION_USER_PRESENT.equals(action)) {
+                    ScreenTimeScheduler.onScreenResumed(context);
+                } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
+                    KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+                    boolean isLocked = km != null && km.isKeyguardLocked();
+                    if (!isLocked) {
+                        ScreenTimeScheduler.onScreenResumed(context);
+                    }
+                }
+            }
+        };
+
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(Intent.ACTION_SCREEN_ON);
+        filter.addAction(Intent.ACTION_SCREEN_OFF);
+        filter.addAction(Intent.ACTION_USER_PRESENT);
+        registerReceiver(screenStateReceiver, filter);
     }
 
-    private void cancelBreakAlarm() {
-        Intent intent = new Intent(this, ScreenTimeReceiver.class);
-        PendingIntent pendingIntent = PendingIntent.getBroadcast(
-                this, 
-                0, 
-                intent, 
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-        );
-        if (alarmManager != null) {
-            alarmManager.cancel(pendingIntent);
+    private void unregisterScreenReceiver() {
+        if (screenStateReceiver != null) {
+            try {
+                unregisterReceiver(screenStateReceiver);
+            } catch (Exception ignored) {}
+            screenStateReceiver = null;
         }
-    }
-
-    @Override
-    public void onInterrupt() {
-        addJobLog("INTERRUPTED", "Screen Monitoring", "Accessibility stream interrupted by system.");
     }
 
     @Override
     public void onDestroy() {
-        addJobLog("DESTROYED", "Screen Monitoring", "Service is being destroyed.");
+        unregisterScreenReceiver();
         super.onDestroy();
-    }
-    private void addJobLog(String status, String step, String message) {
-        boolean isEnabled = prefManager.getBoolean(AppConstants.KEY_SCREEN_TIME_ENABLED, true);
-        if (!isEnabled) return;
-
-        try {
-            BackgroundJobLog log = new BackgroundJobLog(
-                    TAG + "_" + DateUtils.convertTimestampintoHH_MM_SS_String(System.currentTimeMillis()),
-                    SCREEN_WORKER,
-                    status,
-                    step,
-                    message,
-                    System.currentTimeMillis()
-            );
-            AppExecutors.getInstance().diskIO().execute(() -> {
-                ((PPApplication) getApplicationContext())
-                        .getBackgroundJobLogRepository()
-                        .mergeDuplicateDailyWorkerLog(log);
-            });
-        } catch (Exception e) {
-            Log.e(TAG, "Error adding background job log", e);
-        }
     }
 }
