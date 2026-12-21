@@ -2,8 +2,6 @@ package com.example.pp.core.orchestrator.sleep;
 
 import static com.example.pp.core.constants.AppConstants.SLEEP_TARGET_HOUR;
 
-import android.app.AlarmManager;
-import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -22,14 +20,10 @@ import com.example.pp.data.local.entity.TaskState;
 import com.example.pp.data.repository.SleepRepository;
 import com.example.pp.data.repository.TaskRepository;
 
-import java.text.SimpleDateFormat;
-import java.util.Date;
-import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 public class SleepReceiver extends BroadcastReceiver {
     private static final String TAG = "SleepReceiver";
-    private static final SimpleDateFormat timeFormat = new SimpleDateFormat("HH:mm:ss", Locale.getDefault());
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -117,9 +111,10 @@ public class SleepReceiver extends BroadcastReceiver {
                     long diff = bedtime - now;
                     long minutes = TimeUnit.MILLISECONDS.toMinutes(diff);
                     String msg = "Only " + minutes + "m left until bedtime.";
-//                    If it's 2 hours before bedtime, minutes <= 30 is false, so the "Good Night" button is hidden. We only want to show it when it's actually close to bedtime.
-//                    Reminders: isOngoing = false, meaning they can be dismissed (swiped away) by the user.
-                    SleepNotificationHelper.showBedtimeReminder(context, msg, minutes <= 30, true, false);
+                    // Good Night button is available when close to bedtime (<= 30m).
+                    // Non-dismissible (isOngoing = true) only when Good Night button is available; otherwise dismissible (isOngoing = false).
+                    boolean showBedButton = minutes <= 30;
+                    SleepNotificationHelper.showBedtimeReminder(context, msg, showBedButton, true, showBedButton);
                     
                     long nextRunTime = calculateNextRunTime(reason, bedtime, now);
                     updateTaskState(context, nextRunTime);
@@ -139,21 +134,10 @@ public class SleepReceiver extends BroadcastReceiver {
                     
                     long nextRunTime = calculateNextRunTime(reason, bedtime, now);
                     updateTaskState(context, nextRunTime);
-                    
-                    // Schedule next nudge in a fixed 30m slot from bedtime
-                    TaskRepository taskRepo = ((PPApplication) context.getApplicationContext()).getTaskRepository();
-                    TaskDefinition def = taskRepo.getDefinitionByType(TaskType.SLEEP_REMINDER);
-                    if (def != null) {
-                        long interval = TimeUnit.MINUTES.toMillis(30);
-                        long elapsedSinceBedtime = Math.max(0, now - bedtime);
-                        long nextNudgeOffset = ((elapsedSinceBedtime / interval) + 1) * interval;
-                        long nudgeTime = bedtime + nextNudgeOffset;
-                        String nudgeReason = "Bedtime nudge @ " + timeFormat.format(new Date(nudgeTime));
-
-                        SleepScheduler.logOperation(context, "SCHEDULE", nudgeReason, "Setting next nudge slot");
-                        scheduleNudge(context, nudgeTime, def.getTaskId(), nudgeReason);
-                    }
                 }
+
+                // Schedule next single alarm in sequence to save battery
+                SleepScheduler.schedule(context, null);
             }
         });
     }
@@ -166,29 +150,10 @@ public class SleepReceiver extends BroadcastReceiver {
                 String reasonStr = reason.toString().trim();
                 SleepRepository sleepRepo = ((PPApplication) context.getApplicationContext()).getSleepRepository();
                 sleepRepo.updateDelayReason(System.currentTimeMillis(), reasonStr);
-                
+
                 // Update notification to show success
                 SleepNotificationHelper.showBedtimeReminder(context, "Reason saved: " + reasonStr, true, false, true);
             }
-        }
-    }
-
-    private void scheduleNudge(Context context, long time, String taskId, String reason) {
-        AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
-        Intent intent = new Intent(context, SleepReceiver.class);
-        intent.setAction(AppConstants.ACTION_SLEEP_ALARM);
-        intent.putExtra("TASK_ID", taskId);
-        intent.putExtra("REASON", reason);
-        
-        PendingIntent pi = PendingIntent.getBroadcast(
-                context, 
-                AppConstants.RC_SLEEP_NUDGE,
-                intent, 
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-        );
-        
-        if (am != null) {
-            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time, pi);
         }
     }
 
