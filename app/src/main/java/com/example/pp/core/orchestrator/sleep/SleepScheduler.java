@@ -18,6 +18,7 @@ import com.example.pp.data.local.entity.SleepEntity;
 import com.example.pp.data.local.entity.TaskDefinition;
 import com.example.pp.data.repository.SleepRepository;
 import com.example.pp.data.repository.TaskRepository;
+import com.example.pp.domain.model.SleepAlarmSpecification;
 import com.example.pp.utils.DateUtils;
 
 import java.text.SimpleDateFormat;
@@ -86,16 +87,24 @@ public class SleepScheduler {
             }
         } else {
             // CASE: User is awake (startTime == 0).
-            // 1. Schedule the sequence of reminders (Step 1)
-            scheduleIfFuture(context, taskId, bedtime - TimeUnit.HOURS.toMillis(2), AppConstants.RC_SLEEP_REMINDER_2H, "2H reminder @ "+ timeFormat.format(new Date(bedtime - TimeUnit.HOURS.toMillis(2))));
-            scheduleIfFuture(context, taskId, bedtime - TimeUnit.HOURS.toMillis(1), AppConstants.RC_SLEEP_REMINDER_1H, "1H reminder @ "+ timeFormat.format(new Date(bedtime - TimeUnit.HOURS.toMillis(1))));
-            scheduleIfFuture(context, taskId, bedtime - TimeUnit.MINUTES.toMillis(30), AppConstants.RC_SLEEP_REMINDER_30M, "30m reminder @ "+ timeFormat.format(new Date(bedtime - TimeUnit.MINUTES.toMillis(30))));
-            scheduleIfFuture(context, taskId, bedtime - TimeUnit.MINUTES.toMillis(10), AppConstants.RC_SLEEP_REMINDER_10M, "10m reminder @ "+ timeFormat.format(new Date(bedtime - TimeUnit.MINUTES.toMillis(10))));
-            scheduleIfFuture(context, taskId, bedtime, AppConstants.RC_SLEEP_TARGET, "Bedtime target @ "+ timeFormat.format(new Date(bedtime)));
-            
-            // Wake up trigger (waketime - 1 hour)
-            scheduleIfFuture(context, taskId, targetWakeTime - TimeUnit.HOURS.toMillis(1), AppConstants.RC_SLEEP_WAKEUP, "Wake up trigger @ "+ timeFormat.format(new Date(targetWakeTime - TimeUnit.HOURS.toMillis(1))));
+            // Schedule alarms ONE BY ONE to save battery.
+            // Find the immediate next upcoming reminder/nudge event.
+            SleepAlarmSpecification[] specs = new SleepAlarmSpecification[] {
+                new SleepAlarmSpecification(bedtime - TimeUnit.HOURS.toMillis(2), AppConstants.RC_SLEEP_REMINDER_2H, "2H reminder @ " + timeFormat.format(new Date(bedtime - TimeUnit.HOURS.toMillis(2)))),
+                new SleepAlarmSpecification(bedtime - TimeUnit.HOURS.toMillis(1), AppConstants.RC_SLEEP_REMINDER_1H, "1H reminder @ " + timeFormat.format(new Date(bedtime - TimeUnit.HOURS.toMillis(1)))),
+                new SleepAlarmSpecification(bedtime - TimeUnit.MINUTES.toMillis(30), AppConstants.RC_SLEEP_REMINDER_30M, "30m reminder @ " + timeFormat.format(new Date(bedtime - TimeUnit.MINUTES.toMillis(30)))),
+                new SleepAlarmSpecification(bedtime - TimeUnit.MINUTES.toMillis(10), AppConstants.RC_SLEEP_REMINDER_10M, "10m reminder @ " + timeFormat.format(new Date(bedtime - TimeUnit.MINUTES.toMillis(10)))),
+                new SleepAlarmSpecification(bedtime, AppConstants.RC_SLEEP_TARGET, "Bedtime target @ " + timeFormat.format(new Date(bedtime)))
+            };
 
+            for (SleepAlarmSpecification spec : specs) {
+                if (spec.getTime() > now) {
+                    setNativeAlarm(context, spec.getTime(), taskId, spec.getRequestCode(), spec.getReason());
+                    return; // Only schedule the immediate next alarm to conserve battery
+                }
+            }
+
+            // If all reminders and bedtime target have passed and user is still awake, schedule the next nudge.
             if (now >= bedtime) {
                 // If we are past bedtime and not sleeping, schedule a nudge.
                 // Calculate next 30m slot from bedtime.
@@ -106,14 +115,6 @@ public class SleepScheduler {
 
                 setNativeAlarm(context, nudgeTime, taskId, AppConstants.RC_SLEEP_NUDGE, "Bedtime nudge @ " + timeFormat.format(new Date(nudgeTime)));
             }
-        }
-    }
-
-    private static void scheduleIfFuture(Context context, String taskId, long time, int rc, String reason) {
-        if (time > System.currentTimeMillis()) {
-            setNativeAlarm(context, time, taskId, rc, reason);
-        } else {
-            Log.d(TAG, "Skipping "+ reason + " Alarm cause time exceeded");
         }
     }
 
