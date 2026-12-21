@@ -41,6 +41,9 @@ public class ScreenTimeSyncWorker extends BaseFeatureWorker {
             
             repository.syncScreenTimeSync(start, end);
 
+            // Dual-tier check: verify continuous screen break milestone during worker execution
+            ScreenTimeScheduler.checkAndTriggerBreakNotification(getApplicationContext());
+
             mergeUpdateTodayLog(dailyJobId, "SUCCESS", "Syncing Screen Time", "Usage data updated successfully.");
             completeTask();
 //            Log.i(TAG, "Worker execution completed successfully.");

@@ -1,5 +1,7 @@
 package com.example.pp.core.orchestrator.screentime;
 
+import static com.example.pp.core.constants.AppConstants.SCREEN_WORKER;
+
 import android.app.AlarmManager;
 import android.app.KeyguardManager;
 import android.app.PendingIntent;
@@ -21,7 +23,10 @@ import com.example.pp.core.constants.AppConstants;
 import com.example.pp.core.enums.TaskType;
 import com.example.pp.core.preferences.PreferenceManager;
 import com.example.pp.core.task.AppExecutors;
+import com.example.pp.data.local.entity.BackgroundJobLog;
 import com.example.pp.data.local.entity.TaskDefinition;
+import com.example.pp.data.repository.ScreenTimeRepository;
+import com.example.pp.utils.DateUtils;
 
 import java.util.concurrent.TimeUnit;
 
@@ -96,13 +101,31 @@ public class ScreenTimeScheduler {
         boolean isEnabled = prefManager.getBoolean(AppConstants.KEY_SCREEN_TIME_ENABLED, true);
         if (!isEnabled) return;
 
+        KeyguardManager km = (KeyguardManager) context.getSystemService(Context.KEYGUARD_SERVICE);
+        boolean isLocked = km != null && km.isKeyguardLocked();
+        if (isLocked) return;
+
         long sessionStart = prefManager.getLong(AppConstants.KEY_SCREEN_SESSION_START, 0);
-        if (sessionStart == 0) {
-            long now = System.currentTimeMillis();
-            prefManager.putLong(AppConstants.KEY_SCREEN_SESSION_START, now);
+        long lastMilestone = prefManager.getInt(AppConstants.KEY_SCREEN_LAST_MILESTONE, 0);
+        long now = System.currentTimeMillis();
+
+        if (sessionStart == 0 || sessionStart > now || (now - sessionStart) > (24 * 60 * 60 * 1000L)) {
+            sessionStart = now;
+            lastMilestone = 0;
+            prefManager.putLong(AppConstants.KEY_SCREEN_SESSION_START, sessionStart);
             prefManager.putInt(AppConstants.KEY_SCREEN_LAST_MILESTONE, 0);
-            scheduleBreakAlarm(context, now + AppConstants.SCREEN_BREAK_INTERVAL_MS);
-            Log.d(TAG, "Continuous active screen session started. Alarm set for 20 minutes.");
+            Log.d(TAG, "Continuous active screen session initialized.");
+        }
+
+        long elapsed = now - sessionStart;
+        int milestone = (int) (elapsed / AppConstants.SCREEN_BREAK_INTERVAL_MS);
+
+        if (milestone >= 1 && milestone > lastMilestone) {
+            checkAndTriggerBreakNotification(context);
+        } else {
+            long nextTriggerTime = sessionStart + ((long) (milestone + 1) * AppConstants.SCREEN_BREAK_INTERVAL_MS);
+            scheduleBreakAlarm(context, nextTriggerTime);
+            Log.d(TAG, "Continuous break alarm set for next milestone at " + nextTriggerTime);
         }
     }
 
@@ -115,6 +138,59 @@ public class ScreenTimeScheduler {
         runNow(context, "LOCK_TRIGGER");
     }
 
+    public static void checkAndTriggerBreakNotification(Context context) {
+        PreferenceManager prefManager = PreferenceManager.getInstance(context);
+        boolean isEnabled = prefManager.getBoolean(AppConstants.KEY_SCREEN_TIME_ENABLED, true);
+        if (!isEnabled) return;
+
+        long now = System.currentTimeMillis();
+        long sessionStartTime = prefManager.getLong(AppConstants.KEY_SCREEN_SESSION_START, 0);
+
+        if (sessionStartTime == 0) {
+            Log.d(TAG, "Break check ignored: session is not active.");
+            return;
+        }
+
+        long elapsedMillis = now - sessionStartTime;
+        int milestone = (int) (elapsedMillis / AppConstants.SCREEN_BREAK_INTERVAL_MS);
+        int lastMilestone = prefManager.getInt(AppConstants.KEY_SCREEN_LAST_MILESTONE, 0);
+
+        if (milestone >= 1 && milestone > lastMilestone) {
+            // ATOMIC UPDATE: update lastMilestone BEFORE posting notification to prevent double triggers
+            prefManager.putInt(AppConstants.KEY_SCREEN_LAST_MILESTONE, milestone);
+
+            Log.i(TAG, "Break Alarm Fired! Session active for milestone: " + milestone + " (" + elapsedMillis + "ms)");
+
+            AppExecutors.getInstance().diskIO().execute(() -> {
+                PPApplication app = (PPApplication) context.getApplicationContext();
+                ScreenTimeRepository repo = app.getScreenTimeRepository();
+
+                long startOfDay = DateUtils.getStartOfDay(now);
+                repo.syncScreenTimeSync(startOfDay, now);
+                Long todayTotal = repo.getTodayTotalScreenTimeSync(startOfDay);
+                long todayTotalMillis = (todayTotal != null) ? todayTotal : 0L;
+
+                // Show Notification with elapsed time & today's total
+                ScreenTimeNotificationHelper.showBreakNotification(context, elapsedMillis, todayTotalMillis);
+
+                // Log to Background Job Logs
+                BackgroundJobLog screenLog = new BackgroundJobLog(
+                        TAG + "_" + DateUtils.convertTimestampintoHH_MM_SS_String(System.currentTimeMillis()),
+                        SCREEN_WORKER,
+                        "BREAK FIRED",
+                        "Running since @ " + DateUtils.convertTimestampIntoHoursAndMinutes(elapsedMillis),
+                        "Continuous alert (" + (milestone * 20) + "m active). Today's total: " + DateUtils.convertTimestampIntoHoursAndMinutes(todayTotalMillis),
+                        System.currentTimeMillis()
+                );
+                app.getBackgroundJobLogRepository().mergeDuplicateDailyWorkerLog(screenLog);
+            });
+
+            // Schedule alarm for next 20-minute boundary while session is still active
+            long nextTriggerTime = sessionStartTime + ((long) (milestone + 1) * AppConstants.SCREEN_BREAK_INTERVAL_MS);
+            scheduleBreakAlarm(context, nextTriggerTime);
+        }
+    }
+
     public static void scheduleBreakAlarm(Context context, long triggerAtMillis) {
         AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
         Intent intent = new Intent(context, ScreenTimeReceiver.class);
@@ -125,9 +201,15 @@ public class ScreenTimeScheduler {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
-        if (alarmManager != null) {
-            AlarmManager.AlarmClockInfo info = new AlarmManager.AlarmClockInfo(triggerAtMillis, pendingIntent);
-            alarmManager.setAlarmClock(info, pendingIntent);
+        try {
+            if (alarmManager.canScheduleExactAlarms()) {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent);
+            } else {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to schedule exact break alarm. Falling back to non-exact alarm.", e);
+            alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent);
         }
     }
 
